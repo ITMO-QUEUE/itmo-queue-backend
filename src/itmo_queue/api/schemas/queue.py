@@ -46,6 +46,21 @@ class ParticipantWork(StrictModel):
     artifact_url: str | None = None
 
 
+class QueuePosition(StrictModel):
+    position_id: uuid.UUID
+    student_id: uuid.UUID
+    student_name: str
+    work_id: uuid.UUID
+    work_title: str
+    work_number: int
+    priority: int
+    position: int | None
+    status: EntryStatus
+    is_reserve: bool
+    is_top3: bool
+    artifact_url: str | None = None
+
+
 class Participant(StrictModel):
     id: uuid.UUID
     student_id: uuid.UUID

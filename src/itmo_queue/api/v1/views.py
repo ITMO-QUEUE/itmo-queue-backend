@@ -12,6 +12,7 @@ from itmo_queue.api.schemas.queue import (
     HistoryItem,
     NotificationRead,
     QueueDetail,
+    QueuePosition,
     TeacherRead,
     UserProfile,
     WorkResult,
@@ -32,6 +33,8 @@ from itmo_queue.models import (
     QueueStage,
     QueueStream,
     QueueTeacher,
+    QueueWork,
+    Work,
 )
 from itmo_queue.services import queue as svc
 
@@ -184,6 +187,70 @@ async def list_queues(
 @router.get("/queues/{queue_id}", response_model=QueueDetail, operation_id="getQueue")
 async def get_queue(queue_id: uuid.UUID, db: DB, actor: Actor):
     return await detail(db, await svc.get_queue(db, queue_id, actor), actor)
+
+
+@router.get(
+    "/queues/{queue_id}/positions",
+    response_model=list[QueuePosition],
+    operation_id="listQueuePositions",
+)
+async def queue_positions(queue_id: uuid.UUID, db: DB, actor: Actor):
+    queue = await svc.get_queue(db, queue_id, actor)
+    ordered = await svc.entries(db, queue.id)
+    if not ordered:
+        return []
+
+    users = {
+        user.id: user
+        for user in await db.scalars(
+            select(User).where(User.id.in_([entry.student_id for entry in ordered]))
+        )
+    }
+    work_rows = (
+        await db.execute(
+            select(QueueEntry, EntryWork, Work, QueueWork.priority)
+            .join(EntryWork, EntryWork.entry_id == QueueEntry.id)
+            .join(Work, Work.id == EntryWork.work_id)
+            .join(
+                QueueWork,
+                (QueueWork.work_id == EntryWork.work_id)
+                & (QueueWork.queue_id == EntryWork.queue_id),
+            )
+            .where(QueueEntry.id.in_([entry.id for entry in ordered]))
+            .order_by(
+                QueueEntry.sort_key,
+                QueueEntry.joined_at,
+                QueueEntry.id,
+                QueueWork.priority,
+                Work.id,
+            )
+        )
+    ).all()
+    positions = {entry.id: index + 1 for index, entry in enumerate(ordered)}
+    waiting = [entry.id for entry in ordered if entry.status == EntryStatus.waiting]
+    top3 = set(waiting[:3])
+    result = []
+    for entry, entry_work, work, priority in work_rows:
+        position = positions[entry.id]
+        result.append(
+            QueuePosition(
+                position_id=entry.id,
+                student_id=entry.student_id,
+                student_name=users[entry.student_id].name,
+                work_id=work.id,
+                work_title=work.title,
+                work_number=work.position_no,
+                priority=priority,
+                position=position,
+                status=entry.status,
+                is_reserve=queue.quota is not None and position > queue.quota,
+                is_top3=entry.id in top3,
+                artifact_url=(
+                    entry_work.artifact_url if actor.id == entry.student_id else None
+                ),
+            )
+        )
+    return result
 
 
 async def student_queues(db, actor, student_id, limit, offset):
@@ -362,3 +429,4 @@ async def read_notification(notification_id: uuid.UUID, db: DB, actor: Actor):
     item.read_at = item.read_at or svc.now()
     await db.commit()
     return item
+
